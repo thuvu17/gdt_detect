@@ -42,6 +42,7 @@ def load_data(file_path):
     # convert to dataframes for easier handling
     adata=sc.read_h5ad(file_path)
     X_df = pd.DataFrame(adata.layers['scVI_corrected'], columns=adata.var_names)
+    # X_df = pd.DataFrame(adata.obsm['X_scVI'])
 
     print("Expression Matrix (X)")
     print(X_df.head())
@@ -104,13 +105,13 @@ def LASSO_train(X, y):
     # Use LogisticRegression with L1 penalty; cross-validation is handled by five_fold_cv.
     lasso = LogisticRegression(penalty='l1', solver='saga', max_iter=100)
     best_model, cv_acc, cv_auc = five_fold_cv(lasso, X, y)
-    print(f"LASSO CV Accuracy: {cv_acc}, CV AUC: {cv_auc}")
+    print(f"LASSO CV Accuracy: {round(cv_acc, 5)}, CV AUC: {round(cv_auc, 5)}")
     return best_model
 
 def RF_train(X, y, n_estimators=100, random_state=42):
     rf = RandomForestClassifier(n_estimators=n_estimators, random_state=random_state)
     best_model, cv_acc, cv_auc = five_fold_cv(rf, X, y)
-    print(f"Random Forest CV Accuracy: {cv_acc}, CV AUC: {cv_auc}")
+    print(f"Random Forest CV Accuracy: {round(cv_acc, 5)}, CV AUC: {round(cv_auc, 5)}")
     return best_model
 
 def MLP_train(config, X, y):
@@ -223,7 +224,7 @@ def MLP_train(config, X, y):
             accuracy = (predicted == y_test_np_arr).mean()
             auc = roc_auc_score(y_test_np_arr, test_probs)
 
-        print(f"Fold {fold_count} - MLP Accuracy: {accuracy}, AUC: {auc}")
+        print(f"Fold {fold_count} - MLP Accuracy: {round(accuracy, 5)}, AUC: {round(auc, 5)}")
         fold_accuracies.append(accuracy)
         fold_aucs.append(auc)
 
@@ -249,20 +250,20 @@ def main(cfg):
     np.random.seed(42)
     torch.manual_seed(42)
 
-    signature_genes = ['CD8A', 'CD8B', 'TRDC', 'TRGC1', 'TRGC2']
+    signature_genes = ['CD8A', 'CD8B', 'TRDC', 'TRGC1', 'TRGC2', 'CD3D', 'CD3E']
 
     print("\nLoading data...")
     adata, X, labels = load_data(cfg.data.data_path)
     # ensure output directory exists early
     os.makedirs(cfg.general.output_path, exist_ok=True)
-    print(f"\nTraining model {cfg.model.model_choice}...")
+    print(f"\nTraining model: {cfg.model.model_choice}...")
     if cfg.model.model_choice == 'lasso':
         model = LASSO_train(X, labels)
     elif cfg.model.model_choice == 'random_forest':
         model = RF_train(X, labels)
     elif cfg.model.model_choice == 'mlp':
         model, cv_acc, cv_auc = MLP_train(cfg, X, labels)
-        print(f"MLP CV Accuracy: {cv_acc}, CV AUC: {cv_auc}")
+        print(f"MLP CV Accuracy: {round(cv_acc, 5)}, CV AUC: {round(cv_auc, 5)}")
     else:
         raise ValueError("Invalid model type. Choose from: lasso, random_forest, mlp")
 

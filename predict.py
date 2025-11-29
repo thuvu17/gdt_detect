@@ -13,14 +13,14 @@ import os
 import hydra
 from omegaconf import OmegaConf, DictConfig
 
-def load_model(model_type, model_path):
+def load_model(model_type, model_path, input_size=None):
 
     if model_type == 'lasso':
         model = joblib.load(model_path)
     elif model_type == 'random_forest':
         model = joblib.load(model_path)
     elif model_type == 'mlp':
-        model = MLP(input_size=451, hidden_size=64, output_size=1, dropout_rate=0.5)
+        model = MLP(input_size=input_size, hidden_size=64, output_size=1, dropout_rate=0.5)
         model.load_state_dict(torch.load(model_path))
         model.eval()
     else:
@@ -46,16 +46,6 @@ def predict_proba(model, X):
     else:
         probabilities = model.predict_proba(X)[:, 1]
     return probabilities
-
-# def encode_labels(labels):
-#     labels = labels.apply(lambda x: 'gdt' if isinstance(x, str) and 'gdt' in x.lower() else 'other')
-#     labels = labels.astype('category')
-#     print("\nCell Type Labels")
-#     print(labels.value_counts())
-
-#     # set gdt as positive class (1), other as negative class (0)
-#     encoded_labels = labels.cat.codes.replace({labels.cat.categories.get_loc('gdt'): 1, labels.cat.categories.get_loc('other'): 0}).values
-#     return encoded_labels
 
 def slience_genes(adata, model_adata, selected_genes):
     # slience selected_genes by using median expression in model_adata
@@ -102,13 +92,11 @@ def main():
     os.makedirs(args.output_path, exist_ok=True)
     performance_path = args.output_path + '/' + args.model_type + '_performance.txt'
     os.makedirs(args.output_path, exist_ok=True)
-    model = load_model(args.model_type, model_path)
 
     # Load data
     adata = sc.read_h5ad(args.input_data)
 
-    # Align genes
-    # adata = align_genes(adata, model_adata, model.var_names if hasattr(model, 'var_names') else model_adata.var_names)
+    model = load_model(args.model_type, model_path, input_size=adata.layers['scVI_corrected'].shape[1])
 
     if args.silence_genes:
         model_adata = sc.read_h5ad(args.model_data)
@@ -118,6 +106,10 @@ def main():
 
     # Encode labels
     y = adata.obs['is_gdt']
+
+    # show label distribution
+    print("Label distribution:")
+    print(y.value_counts())
 
     # Predict
     if args.model_type == 'mlp':
@@ -134,12 +126,12 @@ def main():
     # evaluate
     accuracy = (predictions == y).mean()
     auc = roc_auc_score(y, probabilities)
-    print(f"Prediction Accuracy: {accuracy}")
-    print(f"Prediction AUC: {auc}")
+    print(f"Prediction Accuracy: {round(accuracy, 5)}")
+    print(f"Prediction AUC: {round(auc, 5)}")
     # Save performance
     with open(performance_path, 'w') as f:
-        f.write(f"Accuracy: {accuracy}\n")
-        f.write(f"AUC: {auc}\n")
+        f.write(f"Accuracy: {round(accuracy, 5)}\n")
+        f.write(f"AUC: {round(auc, 5)}\n")
     # Save results
     results_df = pd.DataFrame({'Prediction': predictions, 'Probability': probabilities})
     results_df.to_csv(prediction_path, index=False)
