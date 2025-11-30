@@ -32,6 +32,7 @@ def convert_10x_to_anndata(folder_path, cell_type):
 # Quality control function
 def quality_control(
         adata,
+        name,
         min_genes=200,
         max_genes=6000,
         min_cells=3,
@@ -41,7 +42,15 @@ def quality_control(
 
     # Filter low-gene cells and rare genes
     sc.pp.filter_cells(adata_qc, min_genes=min_genes)
-    sc.pp.filter_genes(adata_qc, min_cells=min_cells)
+    # Important marker genes to always keep
+    marker_genes = ['CD3D', 'CD3E', 'TRDC', 'TRGC1', 'TRGC2', 'CD8A', 'CD8B']
+    # Filter genes but preserve markers
+    # Handle both sparse and dense matrices
+    gene_counts = np.asarray(adata_qc.X.astype(bool).sum(axis=0)).flatten()
+    genes_to_keep = (adata_qc.var_names.isin(marker_genes)) | (
+        gene_counts >= min_cells
+    )
+    adata_qc = adata_qc[:, genes_to_keep].copy()
     # Mark mitochondrial genes (robust to case)
     adata_qc.var["mt"] = adata_qc.var_names.str.upper().str.startswith("MT-")
 
@@ -60,8 +69,9 @@ def quality_control(
     # Filter out high-mito cells
     adata_qc = adata_qc[adata_qc.obs["pct_counts_mt"] < max_mt, :].copy()
 
-    # Print final cell count
-    print(f"{adata_qc.obs['celltype'].unique()} cells before QC: {adata.n_obs}, after QC: {adata_qc.n_obs}")
+    # Print final cell and gene count
+    print(f"{name} cells before QC: {adata.n_obs}, after QC: {adata_qc.n_obs}")
+    print(f"{name} genes before QC: {adata.n_vars}, after QC: {adata_qc.n_vars}")
 
     return adata_qc
 
@@ -105,31 +115,95 @@ def balance_datasets(adatas, max_cells_per_dataset):
     return balanced_adatas, unused_adatas
 
 
-# Perform data integration with scVI
-def integrate_scvi(adatas, latent_dim=30):
-    import scvi  # Import here to avoid OpenMP crash on module load
+# Prepare AnnData for scVI training
+def prep_scvi_adata(adatas, n_top_genes=2000):
+    """
+    Prepare concatenated AnnData with HVGs + signature genes for scVI.
     
+    Parameters:
+    - adatas: dict of AnnData objects to concatenate
+    - n_top_genes: number of highly variable genes to select
+    
+    Returns:
+    - adata_for_training: AnnData ready for scVI training
+    """
+    import scanpy as sc
+
     # Concatenate datasets
-    adata_combined = sc.concat(adatas.values(), join='inner')
+    adata_combined = sc.concat(adatas.values(), join='outer')
     
-    # Add dataset labels for batch correction (extract everything before last underscore)
-    adata_combined.obs['dataset'] = adata_combined.obs_names.map(lambda x: x.rsplit('_', 1)[0])
+    # Add dataset labels for batch correction
+    adata_combined.obs['dataset'] = adata_combined.obs_names.map(
+        lambda x: x.rsplit('_', 1)[0]
+    )
+
+    # Normalize and log-transform for HVG calculation
+    # Store raw counts first
+    adata_combined.layers['counts'] = adata_combined.X.copy()
+    sc.pp.normalize_total(adata_combined, target_sum=1e4)
+    sc.pp.log1p(adata_combined)
+
+    # Find highly variable genes with batch correction
+    sc.pp.highly_variable_genes(
+        adata_combined,
+        n_top_genes=n_top_genes,
+        subset=False,
+        batch_key='dataset'
+    )
+    
+    # Restore raw counts to X (scVI expects raw counts)
+    adata_combined.X = adata_combined.layers['counts']
+    del adata_combined.layers['counts']
+    
+    # Add signature genes to HVG list if not already included
+    signature_genes = ['CD3D', 'CD3E', 'TRDC', 'TRGC1', 'TRGC2',
+                       'CD8A', 'CD8B']
+    for gene in signature_genes:
+        if gene in adata_combined.var_names:
+            adata_combined.var.loc[gene, 'highly_variable'] = True
+    
+    # Subset to HVGs + signature genes for training
+    hvg_genes = adata_combined.var_names[adata_combined.var['highly_variable']]
+    n_hvg = len(hvg_genes)
+    print(f"Prepared {n_hvg} genes for scVI training "
+          f"({n_top_genes} HVGs + signature genes)")
+    adata_for_training = adata_combined[:, hvg_genes].copy()
+    
+    return adata_for_training
+
+
+# Perform data integration with scVI
+def integrate_scvi(adata, latent_dim=30):
+    """
+    Train scVI model on prepared AnnData.
+    
+    Parameters:
+    - adata: AnnData object prepared with prep_scvi_adata()
+    - latent_dim: number of latent dimensions
+    
+    Returns:
+    - adata: AnnData with scVI embeddings and corrected expression
+    - model: trained scVI model
+    """
+    import scvi  # Import here to avoid OpenMP crash on module load
 
     # Setup scVI model
-    scvi.model.SCVI.setup_anndata(adata_combined, batch_key="dataset")
+    scvi.model.SCVI.setup_anndata(adata, batch_key="dataset")
 
     # Create and train the model
-    model = scvi.model.SCVI(adata_combined, n_latent=latent_dim)
+    model = scvi.model.SCVI(adata, n_latent=latent_dim)
     model.train()
 
     # Get the latent representation
-    adata_combined.obsm["X_scVI"] = model.get_latent_representation()
+    adata.obsm["X_scVI"] = model.get_latent_representation()
 
     # Get log-normalized batch-corrected gene expression
-    adata_combined.layers["scVI_corrected"] = model.get_normalized_expression()
-    adata_combined.layers["scVI_corrected_log"] = np.log1p(adata_combined.layers["scVI_corrected"])
+    adata.layers["scVI_corrected"] = model.get_normalized_expression()
+    adata.layers["scVI_corrected_log"] = (
+        np.log1p(adata.layers["scVI_corrected"])
+    )
 
-    return adata_combined, model
+    return adata, model
 
 
 # Align new data to an existing scVI model
@@ -149,7 +223,7 @@ def align_to_scvi_model(adatas, model_path, reference_adata=None):
     model = scvi.model.SCVI.load(model_path, adata=reference_adata)
     
     # Concatenate new datasets
-    adata_query = sc.concat(adatas.values(), join='inner')
+    adata_query = sc.concat(adatas.values(), join='outer')
     
     # Add dataset labels (extract everything before last underscore)
     adata_query.obs['dataset'] = adata_query.obs_names.map(lambda x: x.rsplit('_', 1)[0])
@@ -199,3 +273,16 @@ def align_to_scvi_model(adatas, model_path, reference_adata=None):
     adata_query.layers["scVI_corrected_log"] = np.log1p(adata_query.layers["scVI_corrected"])
     
     return adata_query
+
+
+def check_signature_genes(adata, adata_name):
+    """Check if all signature genes are present in the AnnData object."""
+    print(f'Checking {adata_name} for signature genes:', end=' ')
+    signature_genes = ['CD3D', 'CD3E', 'TRDC', 'TRGC1', 'TRGC2',
+                       'CD8A', 'CD8B']
+    present_genes = adata.var_names.intersection(signature_genes)
+    missing_genes = set(signature_genes) - set(present_genes)
+    if len(missing_genes) == 0:
+        print("All signature genes are present.")
+    else:
+        print(f"Missing signature genes: {missing_genes}")
