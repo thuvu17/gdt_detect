@@ -14,20 +14,25 @@ compmed_env/
 .venv/
 env/
 venv/
+.hydra/
 
 # Jupyter Notebook
 .ipynb_checkpoints/
 */.ipynb_checkpoints/*
 
 # Raw data
-data/raw
-data/processed
+data/
 
 # wandb
 wandb/
 
 # model outputs
 model_output/
+model_output_450/
+model_output_raw/
+evaluation_results/
+evaluation_results_raw/
+
 
 # Logs
 train.log
