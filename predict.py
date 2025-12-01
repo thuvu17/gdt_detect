@@ -3,12 +3,17 @@ from train import MLP
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import LabelEncoder
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import (
+    roc_auc_score, roc_curve, auc, confusion_matrix, accuracy_score,
+    precision_score, recall_score, classification_report, log_loss
+)
+import numpy as np
 import scanpy as sc
 import pandas as pd
 import argparse
 import joblib
 import os
+import matplotlib.pyplot as plt
 
 import hydra
 from omegaconf import OmegaConf, DictConfig
@@ -125,13 +130,47 @@ def main():
         probabilities = predict_proba(model, adata.layers['scVI_corrected'])
     # evaluate
     accuracy = (predictions == y).mean()
+
+    # Find threshold for ~95% sensitivity
+    fpr, tpr, thresholds = roc_curve(y, probabilities)
+    target_sens = 0.95
+    idx = np.argmin(np.abs(tpr - target_sens))
+    thresh_95 = thresholds[idx]
+
+    y_pred = (probabilities >= thresh_95).astype(int)
+    
     auc = roc_auc_score(y, probabilities)
+    recall = recall_score(y, y_pred)
+    precision = precision_score(y, y_pred)
+    f1 = 2 * (precision * recall) / (precision + recall) if (precision + recall) > 0 else 0
+
     print(f"Prediction Accuracy: {round(accuracy, 5)}")
     print(f"Prediction AUC: {round(auc, 5)}")
+    print(f"Precision: {round(precision, 5)}")
+    print(f"Recall: {round(recall, 5)}")
+    print(f"F1 Score: {round(f1, 5)}")
+
+    # draw ROC curve
+    fpr, tpr, _ = roc_curve(y, probabilities)
+    plt.figure()
+    plt.plot(fpr, tpr, color='darkorange', lw=2, label=f'ROC curve (area = {auc:.2f})')
+    plt.plot([0, 1], [0, 1], color='navy', lw=2, linestyle='--')
+    plt.xlim([0.0, 1.0])
+    plt.ylim([0.0, 1.05])
+    plt.xlabel('False Positive Rate')
+    plt.ylabel('True Positive Rate')
+    plt.title('Receiver Operating Characteristic')
+    plt.legend(loc="lower right")
+    plt.savefig(args.output_path + '/' + args.model_type + '_roc_curve.png')
+    plt.close()
+
     # Save performance
     with open(performance_path, 'w') as f:
         f.write(f"Accuracy: {round(accuracy, 5)}\n")
         f.write(f"AUC: {round(auc, 5)}\n")
+        f.write(f"Precision: {round(precision, 5)}\n")
+        f.write(f"Recall: {round(recall, 5)}\n")
+        f.write(f"F1 Score: {round(f1, 5)}\n")
     # Save results
     results_df = pd.DataFrame({'Prediction': predictions, 'Probability': probabilities})
     results_df.to_csv(prediction_path, index=False)

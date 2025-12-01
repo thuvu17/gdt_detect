@@ -3,8 +3,11 @@ import pandas as pd
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import KFold
+from sklearn.metrics import (
+    roc_auc_score, roc_curve, auc, confusion_matrix, accuracy_score,
+    precision_score, recall_score, classification_report, log_loss
+)
 import torch
 import torch.nn as nn
 import torch.optim as optim
